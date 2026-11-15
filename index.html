@@ -387,7 +387,7 @@ body.light-mode .card{background:#fff;color:#111}
 </div>
 
 <div id="pageUserInfo" class="view">
-  <div class="header"><button onclick="goPaymentWithInvoice()" style="background:none;border:none;color:var(--gray);font-size:22px;cursor:pointer">←</button><h3 style="font-size:18px;font-weight:800">یوآیدی و اطلاعات</h3><div style="width:28px"></div></div>
+  <div class="header"><button onclick="go('pagePayment')" style="background:none;border:none;color:var(--gray);font-size:22px;cursor:pointer">←</button><h3 style="font-size:18px;font-weight:800">یوآیدی و اطلاعات</h3><div style="width:28px"></div></div>
   <div class="card">
     <div class="form-group"><label>یوآیدی (UID) کالاف</label>
       <input type="text" id="accUid" dir="ltr" inputmode="numeric" maxlength="19" placeholder="7656797273885442049" oninput="onUidInput()" style="text-align:center;letter-spacing:1px;font-size:15px;font-weight:700">
@@ -553,17 +553,6 @@ function toggleTheme(){
 }
 (function(){if(localStorage.getItem('theme')==='light')document.body.classList.add('light-mode');})();
 
-function goPaymentWithInvoice(){
-  const lines=[
-    '📋 پیش‌فاکتور',
-    'محصول: '+(order.product_type==='mod'?'مود منو': (fmt(order.cp||0)+' سی‌پی')),
-    'مبلغ: '+fmt(order.totalPrice||0)+' تومان',
-    order.antiban?'+ ضد بن': '',
-    order.speed==='fast'?'+ فوری':'',
-    'ادامه برای پرداخت؟'
-  ].filter(Boolean).join('\n');
-  if(confirm(lines)) goPaymentWithInvoice();
-}
 async function loadSettings(){
   try{const res=await fetch('/api/settings');const data=await res.json();SETTINGS=data.settings||{};TEXTS=data.texts||{};if(typeof MOD_IMAGES!=="undefined")MOD_IMAGES=data.mod_images||{};
   // banner + broadcast
@@ -939,7 +928,7 @@ function goToPayment(){
       validatePayment();
     }
   },1000);
-  goPaymentWithInvoice();
+  go('pagePayment');
 }
 function formatTime(el){let v=el.value.replace(/\D/g,'');if(v.length>=3&&v.length<=4&&!v.includes(':'))el.value=v.slice(0,2)+':'+v.slice(2);validatePayment();}
 function copyCard(){navigator.clipboard.writeText((SETTINGS.card_number||'').replace(/\s/g,'')).then(()=>alert('کپی شد'));}
@@ -1275,7 +1264,7 @@ function goModPayment(){
     else { clearInterval(paymentTimer);paymentTimer=null; paymentReady=true; btn.textContent='تایید و ادامه'; btn.style.opacity='1'; validatePayment(); }
   },1000);
   window.__modCheckout = true;
-  goPaymentWithInvoice();
+  go('pagePayment');
 }
 function copyModOrderCode(){
   const c=document.getElementById('modFinalCode')?.textContent||'';
