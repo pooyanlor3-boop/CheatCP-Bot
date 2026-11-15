@@ -158,6 +158,12 @@ def load_data(force=False):
         )
         if res.status_code == 200:
             data = _normalize_db(res.json().get("record", {}))
+            # if remote lost mod_images but local cache still has them, restore
+            if not (data.get("mod_images") or {}) and _CACHE.get("data"):
+                cached_mods = (_CACHE["data"] or {}).get("mod_images") or {}
+                if cached_mods:
+                    data["mod_images"] = copy.deepcopy(cached_mods)
+                    print("load_data: restored mod_images from cache", len(cached_mods))
             _CACHE["data"] = copy.deepcopy(data)
             _CACHE["ts"] = time.time()
             return copy.deepcopy(data)
@@ -233,13 +239,17 @@ def save_data(data):
             return True
         print("save_data retry fail:", res2.status_code, res2.text[:400])
         # emergency: minimal structure (settings + users + last orders/reviews)
+        # NEVER wipe mod_images — that was deleting cheat photos on every failed fat save
+        keep_mods = payload.get("mod_images") or {}
+        if not keep_mods and _CACHE.get("data"):
+            keep_mods = (_CACHE["data"] or {}).get("mod_images") or {}
         emergency = {
             "orders": (payload.get("orders") or [])[-40:],
             "next_order_id": payload.get("next_order_id", 1),
             "users": payload.get("users") or {},
             "reviews": (payload.get("reviews") or [])[-30:],
             "settings": payload.get("settings") or {},
-            "mod_images": {},
+            "mod_images": keep_mods,
             "coupons": payload.get("coupons") or [],
             "texts": payload.get("texts") or {}
         }
@@ -529,8 +539,10 @@ def register():
         captcha_ok = str(data.get("captcha_ok", "")).strip()
         ip = get_client_ip()
 
-        if rate_limited(f"register:{ip}", 8):
-            return jsonify({"success": False, "message": "لطفاً کمی صبر کنید"}), 429
+        # soft rate-limit: only if spam (many hits), allow first attempts
+        if rate_limited(f"register:{ip}", 2):
+            # still allow if not extreme - use softer message
+            return jsonify({"success": False, "message": "لطفاً ۲ ثانیه صبر کنید و دوباره بزنید"}), 429
 
         # captcha disabled
 
@@ -647,7 +659,12 @@ def register():
                         users[code] = user
             db["users"] = users
             security_log(db, "register_ok", f"{code} {rubika}")
-            save_data(db)
+            # preserve mod_images if present in cache
+            if not db.get("mod_images") and _CACHE.get("data"):
+                db["mod_images"] = copy.deepcopy((_CACHE["data"] or {}).get("mod_images") or {})
+            ok = save_data(db)
+            if not ok:
+                return jsonify({"success": False, "message": "خطا در ذخیره. چند ثانیه بعد دوباره تلاش کنید"}), 500
 
         return jsonify({
             "success": True,
@@ -671,7 +688,7 @@ def login():
         ip = get_client_ip()
         fail_key = f"{ip}|{(fingerprint or '')[:24]}"
 
-        if rate_limited(f"login:{ip}", 2):
+        if rate_limited(f"login:{ip}", 1):
             return jsonify({"success": False, "message": "لطفاً کمی صبر کنید"}), 429
 
         info = LOGIN_FAILS.get(fail_key) or {}

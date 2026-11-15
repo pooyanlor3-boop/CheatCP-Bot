@@ -670,7 +670,20 @@ function checkRegisterForm(){
   document.getElementById('btnRegister').disabled=!ok;
 }
 
-function generatePass(){const chars='ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';let p='';for(let i=0;i<10;i++)p+=chars[Math.floor(Math.random()*chars.length)];document.getElementById('regPass').value=p;checkRegisterForm();}
+function generatePass(){
+  const letters='ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz';
+  const nums='23456789';
+  let p='';
+  // guarantee letters + numbers + length >= 8
+  for(let i=0;i<5;i++) p+=letters[Math.floor(Math.random()*letters.length)];
+  for(let i=0;i<3;i++) p+=nums[Math.floor(Math.random()*nums.length)];
+  const all=letters+nums;
+  for(let i=0;i<2;i++) p+=all[Math.floor(Math.random()*all.length)];
+  p=p.split('').sort(()=>Math.random()-0.5).join('');
+  const el=document.getElementById('regPass');
+  if(el){ el.value=p; el.dispatchEvent(new Event('input',{bubbles:true})); }
+  checkRegisterForm();
+}
 function copySiteId(){
   const v=(document.getElementById('regSiteId')||{}).value.trim().toUpperCase();
   if(!v){alert('نام کاربری خالی است');return;}
@@ -679,46 +692,110 @@ function copySiteId(){
 function copyPass(){const p=document.getElementById('regPass').value;if(!p)return alert('اول رمز را بسازید');navigator.clipboard.writeText(p).then(()=>alert('کپی شد!'));}
 
 async function doRegister(){
-  checkRegisterForm();if(document.getElementById('btnRegister').disabled)return;
-  const btn=document.getElementById('btnRegister');btn.disabled=true;btn.textContent='در حال ساخت...';
-  try{const res=await fetch('/api/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:document.getElementById('regName').value.trim(),rubika:document.getElementById('regRubika').value.trim(),code:document.getElementById('regSiteId').value.trim().toUpperCase(),password:document.getElementById('regPass').value.trim(),fingerprint,ref:getRef()})});const data=await res.json();
-  if(data.success){
-    alert('✅ اکانت ساخته شد\n\nنام کاربری: '+data.code+'\n⚠️ حتماً نام کاربری و رمز را ذخیره کنید');
-    
-    try{const c=data.code;const el=document.getElementById('loginCode');if(el&&c)el.value=c;}catch(e){}go('pageLogin');
-  }else{
-    const msg=data.message||'خطا';
-    if(data.field==='rubika'){document.getElementById('rubikaError').textContent=msg;}
-    else if(data.field==='code'){document.getElementById('siteIdError').textContent=msg;}
-    else if(data.field==='name'){document.getElementById('nameError').textContent=msg;}
-    else alert(msg);
-    
-  }}catch(e){alert('خطای شبکه');}
-  btn.disabled=false;btn.textContent='ساخت اکانت';checkRegisterForm();
+  checkRegisterForm();
+  const btn=document.getElementById('btnRegister');
+  if(!btn || btn.disabled) return;
+  btn.disabled=true;
+  btn.textContent='در حال ساخت...';
+  const payload={
+    name:document.getElementById('regName').value.trim(),
+    rubika:document.getElementById('regRubika').value.trim(),
+    code:document.getElementById('regSiteId').value.trim().toUpperCase(),
+    password:document.getElementById('regPass').value.trim(),
+    fingerprint: (typeof fingerprint!=='undefined'?fingerprint:''),
+    ref: (typeof getRef==='function'?getRef():'')
+  };
+  try{
+    const ctrl=new AbortController();
+    const t=setTimeout(()=>ctrl.abort(), 45000);
+    const res=await fetch('/api/register',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(payload),
+      signal:ctrl.signal
+    });
+    clearTimeout(t);
+    let data={};
+    try{ data=await res.json(); }catch(e){ data={message:'پاسخ نامعتبر از سرور'}; }
+    if(res.status===429){
+      alert(data.message||'لطفاً چند ثانیه صبر کنید و دوباره بزنید');
+    }else if(data.success){
+      alert('✅ اکانت ساخته شد\n\nنام کاربری: '+data.code+'\n⚠️ حتماً نام کاربری و رمز را ذخیره کنید');
+      try{
+        localStorage.setItem('user_code', data.code);
+        const el=document.getElementById('loginCode');
+        if(el) el.value=data.code;
+      }catch(e){}
+      go('pageLogin');
+    }else{
+      const msg=data.message||'خطا در ساخت اکانت';
+      if(data.field==='rubika' && document.getElementById('rubikaError')) document.getElementById('rubikaError').textContent=msg;
+      else if(data.field==='code' && document.getElementById('siteIdError')) document.getElementById('siteIdError').textContent=msg;
+      else if(data.field==='name' && document.getElementById('nameError')) document.getElementById('nameError').textContent=msg;
+      else alert(msg);
+    }
+  }catch(e){
+    if(e && e.name==='AbortError') alert('زمان پاسخ سرور تمام شد. دوباره تلاش کنید.');
+    else alert('خطای شبکه. اتصال را چک کنید و دوباره بزنید.');
+  }
+  btn.disabled=false;
+  btn.textContent='ساخت اکانت';
+  checkRegisterForm();
 }
+
 async function doLogin(){
-  const code=(document.getElementById('loginCode')||{}).value.trim().toUpperCase();
-  const pass=document.getElementById('loginPass').value.trim();
-  if(!code){document.getElementById('loginError').textContent='نام کاربری را وارد کنید';return;}
-  if(!pass){document.getElementById('loginError').textContent='رمز را وارد کنید';return;}
-  document.getElementById('loginError').textContent='';
+  const codeEl=document.getElementById('loginCode');
+  const passEl=document.getElementById('loginPass');
+  const errEl=document.getElementById('loginError');
+  const code=(codeEl?codeEl.value:'').trim().toUpperCase();
+  const pass=(passEl?passEl.value:'').trim();
+  if(errEl) errEl.textContent='';
+  if(!code){ if(errEl) errEl.textContent='نام کاربری را وارد کنید'; return; }
+  if(!pass){ if(errEl) errEl.textContent='رمز را وارد کنید'; return; }
   const btns=[...document.querySelectorAll('#pageLogin .btn-main')];
   btns.forEach(b=>{b.classList.add('loading');b.dataset._old=b.textContent;b.textContent='⏳ در حال ورود...';b.disabled=true;});
   try{
-    const res=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:code,password:pass,fingerprint})});
-    const data=await res.json();
-    if(data.suspended){alert(data.message||'اکانت تعلیق شده — به پشتیبانی پیام دهید');return;}
-    if(data.success){
-      currentUser=data;localStorage.setItem('user_code',data.code);
-      if(data.session_token) localStorage.setItem('session_token', data.session_token);
-      const av=localStorage.getItem('avatar_'+data.code);if(av)currentUser.avatar=av;
-      updateUserUI();go('page1');
-    }else document.getElementById('loginError').textContent=data.message||'آیدی یا رمز اشتباه است';
-  }catch(e){document.getElementById('loginError').textContent='خطای شبکه';}
-  finally{
-    btns.forEach(b=>{b.classList.remove('loading');b.disabled=false;if(b.dataset._old)b.textContent=b.dataset._old;});
+    const ctrl=new AbortController();
+    const t=setTimeout(()=>ctrl.abort(), 30000);
+    const res=await fetch('/api/login',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({
+        code:code,
+        password:pass,
+        fingerprint:(typeof fingerprint!=='undefined'?fingerprint:'')
+      }),
+      signal:ctrl.signal
+    });
+    clearTimeout(t);
+    let data={};
+    try{ data=await res.json(); }catch(e){ data={message:'پاسخ نامعتبر'}; }
+    if(data.suspended){
+      alert(data.message||'اکانت تعلیق شده — به پشتیبانی پیام دهید');
+    }else if(data.success){
+      currentUser=data;
+      try{
+        localStorage.setItem('user_code', data.code);
+        if(data.session_token) localStorage.setItem('session_token', data.session_token);
+        const av=localStorage.getItem('avatar_'+data.code);
+        if(av) currentUser.avatar=av;
+      }catch(e){}
+      if(typeof updateUserUI==='function') updateUserUI();
+      go('page1');
+    }else{
+      if(errEl) errEl.textContent=data.message||'نام کاربری یا رمز اشتباه است';
+    }
+  }catch(e){
+    if(errEl) errEl.textContent=(e && e.name==='AbortError')?'زمان پاسخ تمام شد. دوباره تلاش کنید.':'خطای شبکه';
+  }finally{
+    btns.forEach(b=>{
+      b.classList.remove('loading');
+      b.disabled=false;
+      if(b.dataset._old) b.textContent=b.dataset._old;
+    });
   }
 }
+
 function logout(){currentUser=null;localStorage.removeItem('user_code');document.getElementById('headerLoginBtn').textContent='ورود / ثبت‌نام';document.getElementById('userBalanceBox').classList.add('hidden');go('page1');}
 function goProfile(){if(!currentUser){go('pageLogin');return;}go('pageProfile');}
 function startBuy(){if(!currentUser){go('pageLogin');return;}go('pageMethod');}
