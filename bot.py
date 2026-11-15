@@ -623,6 +623,7 @@ def register():
                 ref_code = None
 
             hashed_password = generate_password_hash(password)
+            now = datetime.now()
             user = {
                 "code": code, "name": name, "rubika": rubika, "password": hashed_password,
                 "balance": 0, "referral_count": 0, "referred_by": None,
@@ -634,15 +635,17 @@ def register():
                 "pending_approval": False,
                 "mod_expires": "", "session_token": make_code(16),
                 "referral_today": 0, "referral_day": "",
-                "last_activity": now.strftime("%Y-%m-%d %H:%M")
+                "last_activity": now.strftime("%Y-%m-%d %H:%M"),
+                "referral_pending": False,
+                "device_cleared": False,
+                "verified": False,
             }
 
-            # referral only different device
+            # referral: only mark referrer; reward after first accepted purchase
             if ref_code and ref_code in users and ref_code != code:
-                referrer = users[ref_code]
+                referrer = users.get(ref_code) or {}
                 same_device = (referrer.get("ip") == ip) or (fingerprint and referrer.get("fingerprint") == fingerprint)
                 if not same_device:
-                    # فقط ثبت معرف؛ پاداش بعد از اولین خرید موفق
                     user["referred_by"] = ref_code
                     user["referral_pending"] = True
                     try:
@@ -656,14 +659,23 @@ def register():
                     except Exception:
                         pass
 
-                        users[code] = user
+            # ALWAYS save the new user (this was broken before)
+            users[code] = user
             db["users"] = users
-            security_log(db, "register_ok", f"{code} {rubika}")
-            # preserve mod_images if present in cache
+            try:
+                security_log(db, "register_ok", f"{code} {rubika}")
+            except Exception:
+                pass
             if not db.get("mod_images") and _CACHE.get("data"):
                 db["mod_images"] = copy.deepcopy((_CACHE["data"] or {}).get("mod_images") or {})
             ok = save_data(db)
             if not ok:
+                # rollback memory if save failed
+                try:
+                    users.pop(code, None)
+                    db["users"] = users
+                except Exception:
+                    pass
                 return jsonify({"success": False, "message": "خطا در ذخیره. چند ثانیه بعد دوباره تلاش کنید"}), 500
 
         return jsonify({

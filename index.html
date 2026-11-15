@@ -299,6 +299,7 @@ body.light-mode .card{background:#fff;color:#111}
     <div class="check-row"><div class="check-item" id="checkLetter"><div class="dot">✓</div> حروف</div><div class="check-item" id="checkNumber"><div class="dot">✓</div> عدد</div><div class="check-item" id="checkLen"><div class="dot">✓</div> طول</div></div>
     <div class="hint">۸ تا ۲۰ کاراکتر • حروف + عدد</div><div class="error-text" id="passError"></div></div>
     <div class="warn-box">⚠️ <strong>هشدار:</strong> نام کاربری و رمز ورود شماست. حتماً هر دو را کپی و ذخیره کنید.<button class="copy-btn" style="width:100%;margin-top:12px" onclick="copyPass()">📋 کپی رمز</button><button type="button" class="copy-btn" style="width:100%;margin-top:8px" onclick="copySiteId()">📋 کپی نام کاربری</button></div>
+    <div id="registerErrorBox" class="error-text" style="text-align:center;margin:10px 0;font-size:14px;min-height:20px"></div>
     <button class="btn-main" id="btnRegister" onclick="doRegister()" disabled>ساخت اکانت</button>
   </div>
 </div>
@@ -694,53 +695,52 @@ function copyPass(){const p=document.getElementById('regPass').value;if(!p)retur
 async function doRegister(){
   checkRegisterForm();
   const btn=document.getElementById('btnRegister');
+  const errBox=document.getElementById('registerErrorBox');
+  if(errBox) errBox.textContent='';
   if(!btn || btn.disabled) return;
   btn.disabled=true;
   btn.textContent='در حال ساخت...';
   const payload={
-    name:document.getElementById('regName').value.trim(),
-    rubika:document.getElementById('regRubika').value.trim(),
-    code:document.getElementById('regSiteId').value.trim().toUpperCase(),
-    password:document.getElementById('regPass').value.trim(),
-    fingerprint: (typeof fingerprint!=='undefined'?fingerprint:''),
-    ref: (typeof getRef==='function'?getRef():'')
+    name:(document.getElementById('regName').value||'').trim(),
+    rubika:(document.getElementById('regRubika').value||'').trim(),
+    code:(document.getElementById('regSiteId').value||'').trim().toUpperCase(),
+    password:(document.getElementById('regPass').value||'').trim(),
+    fingerprint:(typeof fingerprint!=='undefined'?fingerprint:''),
+    ref:(typeof getRef==='function'?getRef():'')
   };
   try{
-    const ctrl=new AbortController();
-    const t=setTimeout(()=>ctrl.abort(), 45000);
     const res=await fetch('/api/register',{
       method:'POST',
       headers:{'Content-Type':'application/json'},
-      body:JSON.stringify(payload),
-      signal:ctrl.signal
+      body:JSON.stringify(payload)
     });
-    clearTimeout(t);
     let data={};
-    try{ data=await res.json(); }catch(e){ data={message:'پاسخ نامعتبر از سرور'}; }
-    if(res.status===429){
-      alert(data.message||'لطفاً چند ثانیه صبر کنید و دوباره بزنید');
-    }else if(data.success){
-      alert('✅ اکانت ساخته شد\n\nنام کاربری: '+data.code+'\n⚠️ حتماً نام کاربری و رمز را ذخیره کنید');
+    try{ data=await res.json(); }catch(e){ data={message:'پاسخ نامعتبر از سرور ('+res.status+')'}; }
+    if(data.success){
+      try{ localStorage.setItem('user_code', data.code); }catch(e){}
+      if(errBox) errBox.textContent='';
+      alert('اکانت ساخته شد\nنام کاربری: '+data.code+'\nرمز را ذخیره کنید');
       try{
-        localStorage.setItem('user_code', data.code);
         const el=document.getElementById('loginCode');
         if(el) el.value=data.code;
       }catch(e){}
       go('pageLogin');
     }else{
-      const msg=data.message||'خطا در ساخت اکانت';
+      const msg=data.message||('خطا کد '+res.status);
       if(data.field==='rubika' && document.getElementById('rubikaError')) document.getElementById('rubikaError').textContent=msg;
       else if(data.field==='code' && document.getElementById('siteIdError')) document.getElementById('siteIdError').textContent=msg;
       else if(data.field==='name' && document.getElementById('nameError')) document.getElementById('nameError').textContent=msg;
-      else alert(msg);
+      if(errBox) errBox.textContent=msg;
+      alert(msg);
     }
   }catch(e){
-    if(e && e.name==='AbortError') alert('زمان پاسخ سرور تمام شد. دوباره تلاش کنید.');
-    else alert('خطای شبکه. اتصال را چک کنید و دوباره بزنید.');
+    const msg='خطای شبکه: '+(e && e.message ? e.message : 'اتصال برقرار نشد');
+    if(errBox) errBox.textContent=msg;
+    alert(msg);
   }
   btn.disabled=false;
   btn.textContent='ساخت اکانت';
-  checkRegisterForm();
+  try{ checkRegisterForm(); }catch(e){}
 }
 
 async function doLogin(){
