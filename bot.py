@@ -39,7 +39,12 @@ main_loop = None
 USER_STATES = {}
 DATA_LOCK = threading.Lock()
 RATE_LIMITS = {}  # key -> last ts
-LOGIN_FAILS = {}  # ip/fingerprint -> {count, until}
+LOGIN_FAILS = {}
+TG_QUEUE = []
+TG_QUEUE_LOCK = threading.Lock()
+_SETTINGS_CACHE = {"ts": 0, "data": None}
+SETTINGS_CACHE_TTL = 8
+  # ip/fingerprint -> {count, until}
 TELEGRAM_QUEUE = []
 
 
@@ -85,9 +90,15 @@ DEFAULT_DATA = {
         "blocked_ips": [],
         "banner_text": "🎁 افتتاحیه فونیکس چیت — خرید امن سی‌پی و مود منو",
         "banner_enabled": True,
+        "broadcast_text": "",
+        "broadcast_enabled": False,
         "faq_items": [],
         "rules_text": "",
-        "rate_limit_review_seconds": 20
+        "rate_limit_review_seconds": 20,
+        "auto_delete_days": 5,
+        "referral_only_after_purchase": True,
+        "closed_until": "",
+        "jsonbin_quota_mb": 100
     },
     "mod_images": {},
     "coupons": [],
@@ -387,8 +398,25 @@ def db_ping():
 def get_reviews():
     try:
         db = load_data()
-        approved = [r for r in db.get("reviews", []) if r.get("status") == "approved"]
-        return jsonify(approved[::-1])
+        users = db.get("users") or {}
+        approved = []
+        for r in db.get("reviews", []):
+            if r.get("status") != "approved":
+                continue
+            rr = dict(r)
+            uc = (rr.get("user_code") or "").upper()
+            if uc and users.get(uc, {}).get("verified"):
+                rr["verified"] = True
+            approved.append(rr)
+        approved.sort(key=lambda x: (0 if x.get("pinned") else 1, x.get("date") or ""), reverse=False)
+        # pinned first: sort pinned True first then by date desc
+        approved.sort(key=lambda x: (0 if x.get("pinned") else 1, str(x.get("date") or "")), reverse=False)
+        # actually want date desc within groups
+        pinned = [r for r in approved if r.get("pinned")]
+        normal = [r for r in approved if not r.get("pinned")]
+        pinned = list(reversed(pinned))
+        normal = list(reversed(normal))
+        return jsonify(pinned + normal)
     except:
         return jsonify([])
 
@@ -400,8 +428,13 @@ def submit_review():
         text = str(data.get("text", "")).strip()
         stars = int(data.get("stars", 5) or 5)
         user_code = str(data.get("user_code", "")).strip().upper()
+        rubika = str(data.get("rubika", "")).strip()
         if not name or not text:
             return jsonify({"success": False, "message": "نام و متن الزامی است"}), 400
+        if not rubika.startswith("@"):
+            rubika = "@" + rubika if rubika else ""
+        if not rubika or len(rubika) < 6:
+            return jsonify({"success": False, "message": "آیدی روبیکا الزامی است (برای پشتیبانی)"}), 400
         ip = get_client_ip()
         wait_s = int((load_data().get("settings") or {}).get("rate_limit_review_seconds", 20) or 20)
         if rate_limited(f"review:{ip}", wait_s):
@@ -420,15 +453,15 @@ def submit_review():
             avatar = str(data.get("avatar", "") or "")[:80000]
             review = {
                 "id": rev_id, "name": name, "text": text, "stars": stars,
-                "user_code": user_code, "status": "pending",
-                "avatar": avatar,
+                "user_code": user_code, "rubika": rubika, "status": "pending",
+                "avatar": avatar, "pinned": False,
                 "date": datetime.now().strftime("%Y-%m-%d %H:%M"), "replies": []
             }
             db.setdefault("reviews", []).append(review)
             saved = save_data(db)
         if not saved:
             return jsonify({"success": False, "message": "خطا در ذخیره نظر. دوباره تلاش کنید"}), 500
-        text_msg = f"💬 نظر جدید\n\n👤 {name}\n⭐ {stars}/5\n📝 {text}\n\nآیدی: {user_code or 'مهمان'}\nکدنظر: {rev_id}"
+        text_msg = f"💬 نظر جدید\n\n👤 {name}\n📱 {rubika}\n⭐ {stars}/5\n📝 {text}\n\nآیدی: {user_code or 'مهمان'}\nکدنظر: {rev_id}"
         kb = [[InlineKeyboardButton("✅ تایید", callback_data=f"rev_ok_{rev_id}"),
                InlineKeyboardButton("❌ رد", callback_data=f"rev_no_{rev_id}")]]
         async def _send():
@@ -499,15 +532,7 @@ def register():
         if rate_limited(f"register:{ip}", 8):
             return jsonify({"success": False, "message": "لطفاً کمی صبر کنید"}), 429
 
-        # captcha: client sends expected sum as captcha_ok matching captcha_a+captcha_b
-        try:
-            ca = int(data.get("captcha_a", -1))
-            cb = int(data.get("captcha_b", -1))
-            cans = int(data.get("captcha_answer", -999))
-            if ca < 0 or cb < 0 or cans != ca + cb:
-                return jsonify({"success": False, "message": "کد امنیتی اشتباه است"}), 400
-        except Exception:
-            return jsonify({"success": False, "message": "کد امنیتی نامعتبر است"}), 400
+        # captcha disabled
 
         # sanitize name
         if not name or len(name) > 15:
@@ -605,30 +630,21 @@ def register():
                 referrer = users[ref_code]
                 same_device = (referrer.get("ip") == ip) or (fingerprint and referrer.get("fingerprint") == fingerprint)
                 if not same_device:
-                    today = now.strftime("%Y-%m-%d")
-                    if referrer.get("referral_day") != today:
-                        referrer["referral_day"] = today
-                        referrer["referral_today"] = 0
-                    limit = int(s.get("referral_daily_limit", 10) or 10)
-                    if referrer.get("referral_today", 0) < limit:
-                        users[ref_code]["balance"] = users[ref_code].get("balance", 0) + s.get("referral_reward", 25000)
-                        users[ref_code]["referral_count"] = users[ref_code].get("referral_count", 0) + 1
-                        users[ref_code]["referral_today"] = referrer.get("referral_today", 0) + 1
-                        users[ref_code]["referral_day"] = today
-                        user["referred_by"] = ref_code
-                        try:
-                            reward = s.get("referral_reward", 25000)
-                            async def _ref_msg():
-                                await bot_app.bot.send_message(
-                                    chat_id=GROUP_ID,
-                                    text=f"🎁 رفرال موفق\nمعرف: `{ref_code}`\nجدید: `{code}`\n+{reward:,} تومان",
-                                    parse_mode="Markdown"
-                                )
-                            send_telegram_safe(_ref_msg())
-                        except Exception:
-                            pass
+                    # فقط ثبت معرف؛ پاداش بعد از اولین خرید موفق
+                    user["referred_by"] = ref_code
+                    user["referral_pending"] = True
+                    try:
+                        async def _ref_pending():
+                            await bot_app.bot.send_message(
+                                chat_id=GROUP_ID,
+                                text=f"⏳ رفرال ثبت شد (در انتظار خرید)\nمعرف: `{ref_code}`\nجدید: `{code}`",
+                                parse_mode="Markdown"
+                            )
+                        send_telegram_safe(_ref_pending())
+                    except Exception:
+                        pass
 
-            users[code] = user
+                        users[code] = user
             db["users"] = users
             security_log(db, "register_ok", f"{code} {rubika}")
             save_data(db)
@@ -708,9 +724,22 @@ def login():
         user["pending_approval"] = False
         if need_upgrade:
             user["password"] = generate_password_hash(password)
+        old_fp = (user.get("fingerprint") or "").strip()
         if fingerprint:
+            if old_fp and fingerprint != old_fp:
+                try:
+                    async def _new_dev():
+                        await bot_app.bot.send_message(
+                            chat_id=GROUP_ID,
+                            text=f"⚠️ ورود از دستگاه جدید\nکاربر: `{code}`\nIP: `{ip}`",
+                            parse_mode="Markdown"
+                        )
+                    send_telegram_safe(_new_dev())
+                except Exception:
+                    pass
             user["fingerprint"] = fingerprint
         user["ip"] = ip
+        user["device_cleared"] = False
         users[code] = user
         db["users"] = users
 
@@ -1127,6 +1156,11 @@ def get_main_menu(db=None):
          InlineKeyboardButton("📦 JSONBin", callback_data="menu_jsonbin")],
         [InlineKeyboardButton("🚫 بلک‌لیست", callback_data="menu_blacklist"),
          InlineKeyboardButton("🛟 پشتیبانی سایت", callback_data="menu_support_acc")],
+        [InlineKeyboardButton("📢 پیام همگانی", callback_data="menu_broadcast"),
+         InlineKeyboardButton("🏁 بنر سایت", callback_data="menu_banner")],
+        [InlineKeyboardButton("🕵️ دستگاه مشکوک", callback_data="menu_suspicious"),
+         InlineKeyboardButton("🗑 پاکسازی اکانت", callback_data="menu_cleanup")],
+        [InlineKeyboardButton("📤 خروجی سفارش", callback_data="menu_export_orders")],
     ]
 
 async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -1304,14 +1338,34 @@ async def button_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             if not rev:
                 await query.answer("یافت نشد")
                 return
-            text = f"💬 **نظر**\n\n👤 {rev.get('name')}\n⭐ {rev.get('stars', 5)}/5\n📝 {rev.get('text')}\n📅 {rev.get('date')}\nوضعیت: {rev.get('status')}"
+            text = (
+                "💬 نظر\n\n"
+                f"👤 {rev.get('name')}\n"
+                f"📱 {rev.get('rubika') or '-'}\n"
+                f"⭐ {rev.get('stars', 5)}/5\n"
+                f"📝 {rev.get('text')}\n"
+                f"📅 {rev.get('date')}\n"
+                f"وضعیت: {rev.get('status')}\n"
+                f"پین: {'بله' if rev.get('pinned') else 'خیر'}"
+            )
             kb = [
                 [InlineKeyboardButton("✅ تایید", callback_data=f"rev_ok_{rev_id}"),
                  InlineKeyboardButton("❌ رد", callback_data=f"rev_no_{rev_id}")],
-                [InlineKeyboardButton("🗑 حذف", callback_data=f"rev_del_{rev_id}")],
+                [InlineKeyboardButton("📌 پین/برداشت", callback_data=f"pin_rev_{rev_id}"),
+                 InlineKeyboardButton("🗑 حذف", callback_data=f"rev_del_{rev_id}")],
                 [InlineKeyboardButton("🔙", callback_data="menu_reviews")]
             ]
-            await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode="Markdown")
+            await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb))
+
+        elif data.startswith("pin_rev_"):
+            rev_id = data.replace("pin_rev_", "")
+            for r in db.get("reviews", []):
+                if r.get("id") == rev_id:
+                    r["pinned"] = not bool(r.get("pinned"))
+                    break
+            with DATA_LOCK:
+                save_data(db)
+            await query.answer("پین به‌روز شد", show_alert=True)
 
         elif data.startswith("rev_del_"):
             rev_id = data.replace("rev_del_", "")
@@ -1429,10 +1483,32 @@ async def button_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 await query.answer("یافت نشد")
                 return
             text = f"👤 `{code}`\nنام: {user.get('name', '-')}\nروبیکا: {user.get('rubika', '-')}\n💰 {user.get('balance', 0):,}\n🎁 رفرال: {user.get('referral_count', 0)}\nوضعیت: {'🚫 تعلیق' if user.get('suspended') else '✅ فعال'}"
+            ver = "✅ تأییدشده" if user.get("verified") else "بدون نشان"
+            text += f"\nنشان: {ver}"
             kb = [
                 [InlineKeyboardButton("➕ موجودی", callback_data=f"bal_add_{code}"),
                  InlineKeyboardButton("➖ موجودی", callback_data=f"bal_sub_{code}")],
-                [InlineKeyboardButton("🚫 تعلیق/رفع", callback_data=f"suspend_{code}")],
+                [InlineKeyboardButton("🚫 تعلیق/رفع", callback_data=f"suspend_{code}"),
+                 InlineKeyboardButton("✅ نشان تأیید", callback_data=f"verify_{code}")],
+                [InlineKeyboardButton("🔙", callback_data="menu_users")]
+            ]
+            await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode="Markdown")
+
+        elif data.startswith("verify_"):
+            code = data.replace("verify_", "")
+            if code in db.get("users", {}):
+                db["users"][code]["verified"] = not db["users"][code].get("verified", False)
+                with DATA_LOCK:
+                    save_data(db)
+            await query.answer("نشان به‌روز شد", show_alert=True)
+            # refresh by simulating user_ view
+            user = db["users"].get(code, {})
+            text = f"👤 `{code}`\nنام: {user.get('name', '-')}\nروبیکا: {user.get('rubika', '-')}\n💰 {user.get('balance', 0):,}\n🎁 رفرال: {user.get('referral_count', 0)}\nوضعیت: {'🚫 تعلیق' if user.get('suspended') else '✅ فعال'}\nنشان: {'✅ تأییدشده' if user.get('verified') else 'بدون نشان'}"
+            kb = [
+                [InlineKeyboardButton("➕ موجودی", callback_data=f"bal_add_{code}"),
+                 InlineKeyboardButton("➖ موجودی", callback_data=f"bal_sub_{code}")],
+                [InlineKeyboardButton("🚫 تعلیق/رفع", callback_data=f"suspend_{code}"),
+                 InlineKeyboardButton("✅ نشان تأیید", callback_data=f"verify_{code}")],
                 [InlineKeyboardButton("🔙", callback_data="menu_users")]
             ]
             await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode="Markdown")
@@ -1729,6 +1805,153 @@ async def button_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             except Exception as e:
                 print("dev_unperm error:", e)
 
+        
+        elif data == "menu_broadcast":
+            cur = s.get("broadcast_text") or "(خالی)"
+            en = s.get("broadcast_enabled", False)
+            kb = [
+                [InlineKeyboardButton("📝 تنظیم متن", callback_data="bc_set")],
+                [InlineKeyboardButton("خاموش" if en else "روشن کردن نوار", callback_data="bc_toggle")],
+                [InlineKeyboardButton("🔙", callback_data="back")]
+            ]
+            await query.edit_message_text(
+                f"📢 پیام همگانی (نوار بالا)\nوضعیت: {'روشن' if en else 'خاموش'}\n\n{str(cur)[:500]}",
+                reply_markup=InlineKeyboardMarkup(kb)
+            )
+
+        elif data == "bc_toggle":
+            s["broadcast_enabled"] = not s.get("broadcast_enabled", False)
+            db["settings"] = s
+            with DATA_LOCK:
+                save_data(db)
+            await query.answer("ذخیره شد")
+
+        elif data == "bc_set":
+            USER_STATES[ADMIN_ID] = {"state": "waiting_broadcast"}
+            await query.edit_message_text("متن پیام همگانی را بفرست:\nبرای پاک کردن: clear")
+
+        elif data == "menu_banner":
+            cur = s.get("banner_text") or "(خالی)"
+            en = s.get("banner_enabled", True)
+            kb = [
+                [InlineKeyboardButton("📝 تغییر متن بنر", callback_data="bn_set")],
+                [InlineKeyboardButton("خاموش" if en else "روشن", callback_data="bn_toggle")],
+                [InlineKeyboardButton("🔙", callback_data="back")]
+            ]
+            await query.edit_message_text(
+                f"🏁 بنر سایت\nوضعیت: {'روشن' if en else 'خاموش'}\n\n{str(cur)[:500]}",
+                reply_markup=InlineKeyboardMarkup(kb)
+            )
+
+        elif data == "bn_toggle":
+            s["banner_enabled"] = not s.get("banner_enabled", True)
+            db["settings"] = s
+            with DATA_LOCK:
+                save_data(db)
+            await query.answer("ذخیره شد")
+
+        elif data == "bn_set":
+            USER_STATES[ADMIN_ID] = {"state": "waiting_banner"}
+            await query.edit_message_text("متن بنر را بفرست:")
+
+        elif data == "menu_suspicious":
+            users = db.get("users") or {}
+            by_fp, by_ip = {}, {}
+            for c, u in users.items():
+                fp = (u.get("fingerprint") or "").strip()
+                ip = (u.get("ip") or "").strip()
+                if fp:
+                    by_fp.setdefault(fp, []).append(c)
+                if ip and not str(ip).startswith("reset:"):
+                    by_ip.setdefault(ip, []).append(c)
+            lines = ["🕵️ دستگاه‌های مشکوک", ""]
+            n = 0
+            for fp, codes in by_fp.items():
+                if len(codes) >= 2:
+                    n += 1
+                    lines.append(f"FP مشترک ({len(codes)}): {', '.join(codes)}")
+            for ip, codes in by_ip.items():
+                if len(codes) >= 2:
+                    n += 1
+                    lines.append(f"IP مشترک {ip}: {', '.join(codes)}")
+            if n == 0:
+                lines.append("مورد مشکوکی پیدا نشد.")
+            text = "\n".join(lines)[:3500]
+            kb = [
+                [InlineKeyboardButton("📱 همه دستگاه‌ها", callback_data="menu_devices")],
+                [InlineKeyboardButton("🔙", callback_data="back")]
+            ]
+            await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb))
+
+        elif data == "menu_cleanup":
+            days = int(s.get("auto_delete_days", 5) or 5)
+            kb = [
+                [InlineKeyboardButton(f"⏱ روزها: {days}", callback_data="cleanup_days")],
+                [InlineKeyboardButton("🧹 اجرای پاکسازی الان", callback_data="cleanup_run")],
+                [InlineKeyboardButton("🔙", callback_data="back")]
+            ]
+            await query.edit_message_text(
+                f"🗑 پاکسازی اکانت بدون سفارش\nاکانت‌هایی که بعد از {days} روز سفارش ندارند حذف می‌شوند.",
+                reply_markup=InlineKeyboardMarkup(kb)
+            )
+
+        elif data == "cleanup_days":
+            USER_STATES[ADMIN_ID] = {"state": "waiting_cleanup_days"}
+            await query.edit_message_text("تعداد روز را بفرست (مثلاً 5):")
+
+        elif data == "cleanup_run":
+            days = int(s.get("auto_delete_days", 5) or 5)
+            users = db.get("users") or {}
+            ordered = set()
+            for o in (db.get("orders") or []):
+                uc = (o.get("user_code") or "").upper()
+                if uc:
+                    ordered.add(uc)
+            now = datetime.now()
+            removed = []
+            for c, u in list(users.items()):
+                if c in ordered or (u.get("balance") or 0) > 0:
+                    continue
+                try:
+                    dt = datetime.strptime(str(u.get("created_at") or "")[:16], "%Y-%m-%d %H:%M")
+                except Exception:
+                    continue
+                if (now - dt).days >= days:
+                    removed.append(c)
+                    users.pop(c, None)
+            db["users"] = users
+            with DATA_LOCK:
+                save_data(db)
+            await query.edit_message_text(
+                f"پاک شد: {len(removed)}\n{', '.join(removed[:40]) or '-'}",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙", callback_data="back")]])
+            )
+
+        elif data == "menu_export_orders":
+            orders = db.get("orders") or []
+            lines = ["id,code,user,cp,price,status,date,type"]
+            for o in orders[-200:]:
+                lines.append(",".join([
+                    str(o.get("id","")), str(o.get("code","")), str(o.get("user_code","")),
+                    str(o.get("cp") or o.get("mod_plan") or ""), str(o.get("final_price","")),
+                    str(o.get("status","")), str(o.get("created_at") or o.get("date") or ""),
+                    str(o.get("product_type") or "cp")
+                ]))
+            csv_text = "\n".join(lines)
+            try:
+                async def _send_csv():
+                    await bot_app.bot.send_message(
+                        chat_id=GROUP_ID,
+                        text="📤 خروجی سفارش‌ها (CSV)\n" + csv_text[:3500]
+                    )
+                    if len(csv_text) > 3500:
+                        await bot_app.bot.send_message(chat_id=GROUP_ID, text=csv_text[3500:7000])
+                send_telegram_safe(_send_csv())
+                await query.answer("به گروه ارسال شد", show_alert=True)
+            except Exception as e:
+                await query.answer(str(e)[:80], show_alert=True)
+
+        
         elif data == "menu_sys":
             orders = db.get("orders", [])
             users = db.get("users", {})
@@ -1755,33 +1978,65 @@ async def button_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         elif data == "menu_jsonbin":
             bin_id = os.environ.get("JSONBIN_ID") or ""
             api_key = os.environ.get("JSONBIN_KEY") or ""
-            read_ok = write_ok = False
-            status = "?"
+            quota = float(s.get("jsonbin_quota_mb", 100) or 100)
+            users = db.get("users") or {}
+            orders = db.get("orders") or []
+            reviews = db.get("reviews") or []
+            mod_imgs = db.get("mod_images") or {}
             size_est = 0
+            avatars = 0
             try:
                 r = requests.get(
                     f"https://api.jsonbin.io/v3/b/{bin_id}/latest",
                     headers={"X-Master-Key": api_key},
                     timeout=12
                 )
-                status = str(r.status_code)
-                read_ok = r.status_code == 200
-                if read_ok:
-                    rec = r.json().get("record") or {}
-                    size_est = len(json.dumps(rec, ensure_ascii=False).encode("utf-8"))
-                    write_ok = save_data(rec)
+                raw = r.text if r.status_code==200 else ""
+                size_est = len(raw.encode("utf-8")) / (1024*1024)
+                for u in users.values():
+                    if u.get("avatar"):
+                        avatars += 1
+                for rv in reviews:
+                    if rv.get("avatar"):
+                        avatars += 1
+                used = size_est
+                left = max(0, quota - used)
+                text = (
+                    f"📦 JSONBin\n\n"
+                    f"سقف تقریبی: {quota:.1f} مگ\n"
+                    f"حجم فعلی: {used:.2f} مگ\n"
+                    f"باقی‌مانده: {left:.2f} مگ\n\n"
+                    f"اکانت‌ها: {len(users)}\n"
+                    f"سفارش‌ها: {len(orders)}\n"
+                    f"نظرات: {len(reviews)}\n"
+                    f"عکس پروفایل/نظر: {avatars}\n"
+                    f"عکس مود: {len(mod_imgs)}\n"
+                    f"Bin: `{bin_id[:12]}...`\n"
+                    f"خواندن: {'✅' if r.status_code==200 else '❌ '+str(r.status_code)}"
+                )
             except Exception as e:
-                status = str(e)[:80]
-            text = (
-                "📦 JSONBin\n\n"
-                f"Bin ID: `{bin_id[:8]}...`\n"
-                f"Key: `{(api_key[:6]+'...') if api_key else '—'}`\n"
-                f"خواندن: {'✅' if read_ok else '❌'} ({status})\n"
-                f"نوشتن: {'✅' if write_ok else '❌'}\n"
-                f"حجم تقریبی دیتا: {size_est/1024:.1f} KB\n\n"
-                "⚠️ تغییر Bin/Key فقط از Environment رندر"
-            )
-            await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙", callback_data="back")]]), parse_mode="Markdown")
+                text = f"خطا: {e}"
+            kb = [
+                [InlineKeyboardButton("💾 بکاپ به گروه", callback_data="jsonbin_backup")],
+                [InlineKeyboardButton("🔙", callback_data="back")]
+            ]
+            await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode="Markdown")
+
+        elif data == "jsonbin_backup":
+            try:
+                payload = json.dumps(db, ensure_ascii=False)
+                async def _bak():
+                    # send summary + first chunk
+                    await bot_app.bot.send_message(
+                        chat_id=GROUP_ID,
+                        text=f"💾 بکاپ JSONBin\nحجم متن: {len(payload)} کاراکتر\nکاربر: {len(db.get('users') or {})}\nسفارش: {len(db.get('orders') or [])}"
+                    )
+                    chunk = payload[:3500]
+                    await bot_app.bot.send_message(chat_id=GROUP_ID, text=chunk)
+                send_telegram_safe(_bak())
+                await query.answer("بکاپ به گروه ارسال شد", show_alert=True)
+            except Exception as e:
+                await query.answer(str(e)[:80], show_alert=True)
 
         elif data == "menu_blacklist":
             codes = s.get("blacklist_codes") or []
@@ -1965,12 +2220,47 @@ async def button_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         elif data.startswith("ok_") or data.startswith("no_"):
             oid = int(data.split("_")[1])
             new_status = "accepted" if data.startswith("ok_") else "rejected"
+            credited = None
             for o in db.get("orders", []):
                 if o.get("id") == oid:
                     o["status"] = new_status
+                    if new_status == "accepted":
+                        uc = (o.get("user_code") or "").upper()
+                        u = (db.get("users") or {}).get(uc)
+                        if u and u.get("referral_pending") and u.get("referred_by"):
+                            ref_code = u.get("referred_by")
+                            ref = (db.get("users") or {}).get(ref_code)
+                            if ref and (db.get("settings") or {}).get("referral_enabled", True):
+                                reward = int((db.get("settings") or {}).get("referral_reward", 25000) or 25000)
+                                today = datetime.now().strftime("%Y-%m-%d")
+                                if ref.get("referral_day") != today:
+                                    ref["referral_day"] = today
+                                    ref["referral_today"] = 0
+                                limit = int((db.get("settings") or {}).get("referral_daily_limit", 10) or 10)
+                                if ref.get("referral_today", 0) < limit:
+                                    ref["balance"] = ref.get("balance", 0) + reward
+                                    ref["referral_count"] = ref.get("referral_count", 0) + 1
+                                    ref["referral_today"] = ref.get("referral_today", 0) + 1
+                                    credited = (ref_code, reward, uc)
+                            u["referral_pending"] = False
+                            u["has_purchase"] = True
+                            db["users"][uc] = u
+                            if ref:
+                                db["users"][ref_code] = ref
                     break
             with DATA_LOCK:
                 save_data(db)
+            if credited:
+                try:
+                    async def _ref_ok():
+                        await bot_app.bot.send_message(
+                            chat_id=GROUP_ID,
+                            text=f"🎁 رفرال پرداخت شد\nمعرف: `{credited[0]}`\nخریدار: `{credited[2]}`\n+{credited[1]:,} تومان",
+                            parse_mode="Markdown"
+                        )
+                    send_telegram_safe(_ref_ok())
+                except Exception:
+                    pass
             await query.answer("ثبت شد")
             await query.edit_message_text("🎮 **پنل مدیریت**", reply_markup=InlineKeyboardMarkup(get_main_menu(db)), parse_mode="Markdown")
 
@@ -2009,6 +2299,28 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text(f"✅ {amount:,} تومان کسر شد.", reply_markup=InlineKeyboardMarkup(get_main_menu(db)))
             return
 
+        elif state == "waiting_broadcast":
+            s["broadcast_text"] = "" if text.strip().lower()=="clear" else text.strip()[:500]
+            s["broadcast_enabled"] = bool(s["broadcast_text"])
+            db["settings"] = s
+            save_data(db)
+            USER_STATES.pop(ADMIN_ID, None)
+            await update.message.reply_text("✅ پیام همگانی ذخیره شد.", reply_markup=InlineKeyboardMarkup(get_main_menu(db)))
+            return
+        elif state == "waiting_banner":
+            s["banner_text"] = text.strip()[:500]
+            db["settings"] = s
+            save_data(db)
+            USER_STATES.pop(ADMIN_ID, None)
+            await update.message.reply_text("✅ بنر ذخیره شد.", reply_markup=InlineKeyboardMarkup(get_main_menu(db)))
+            return
+        elif state == "waiting_cleanup_days":
+            s["auto_delete_days"] = max(1, int(text))
+            db["settings"] = s
+            save_data(db)
+            USER_STATES.pop(ADMIN_ID, None)
+            await update.message.reply_text("✅ ذخیره شد.", reply_markup=InlineKeyboardMarkup(get_main_menu(db)))
+            return
         elif state == "waiting_ref_daily":
             s["referral_daily_limit"] = int(text)
             db["settings"] = s
