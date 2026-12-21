@@ -1,10 +1,10 @@
 <!DOCTYPE html>
 <html lang="fa" dir="rtl">
 <head>
-<link rel="manifest" href="data:application/json,{"name":"PhoenixCheat","short_name":"Phoenix","start_url":"/","display":"standalone","background_color":"#0a0a0a","theme_color":"#0a0a0a"}">
+<meta charset="UTF-8">
+<link rel="manifest" href="/manifest.json">
 <meta name="apple-mobile-web-app-capable" content="yes">
 
-<meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <meta name="theme-color" content="#0a0a0a">
 <title>PhoenixCheat | فونیکس چیت</title>
@@ -382,7 +382,7 @@ body.light-mode .card{background:#fff;color:#111}
     <div class="form-group"><label>مبلغ واریزی</label><input type="text" id="sentAmount" inputmode="numeric" oninput="onSentAmountInput()"><div class="hint">دقیقاً برابر مبلغ نهایی</div><div class="hint">مبلغ باید دقیقاً برابر مبلغ نهایی سفارش باشد.</div><div class="error-text" id="sentAmountError"></div></div>
     <div class="form-group"><label>ساعت واریز</label><input type="text" id="sentTime" placeholder="1240 یا 12:40" dir="ltr" oninput="formatTime(this);validatePayment()"><div class="hint">می‌توانید بدون دونقطه بنویسید</div><div class="hint">ساعت واریز؛ می‌توانید 1430 بنویسید تا 14:30 شود.</div><div class="error-text" id="sentTimeError"></div></div>
     <div class="form-group"><label>عکس رسید (اختیاری)</label><input type="file" id="receiptImage" accept="image/*"><div class="hint">سرعت تایید را بالاتر می‌برد</div></div>
-    <button class="btn-main" id="btnGoToInfo" onclick="submitPayment()" disabled style="opacity:0.7">صبر کنید ۳۰ ثانیه...</button>
+    <button class="btn-main" id="btnGoToInfo" onclick="submitPayment()" disabled style="opacity:0.7">صبر کنید ۱۵ ثانیه...</button>
   </div>
 </div>
 
@@ -434,7 +434,7 @@ body.light-mode .card{background:#fff;color:#111}
     <button class="btn-outline" onclick="logoutAllDevices()">🚪 خروج از همه دستگاه‌ها</button>
     <button class="btn-outline" onclick="go('pageEditProfile')">✏️ ویرایش اطلاعات</button>
     <button class="btn-outline" onclick="openProfileReferral()">🎁 بخش رفرال</button>
-    <button class="btn-outline" onclick="openMyOrdersList()">📦 سفارش‌های من (آپدیت جدید)</button>
+    <button class="btn-outline" onclick="openMyOrdersList()">📦 سفارش‌های من</button>
     <button class="btn-outline" onclick="go('pageCheatGuide')">آشنایی با چیت‌ها</button>
     <button class="btn-outline" onclick="openAbout()">درباره ما</button>
     <button class="btn-outline" onclick="openRules()">قوانین</button>
@@ -528,6 +528,9 @@ const urlParams=new URLSearchParams(location.search);
 if(urlParams.get('ref'))localStorage.setItem('ref',urlParams.get('ref').toUpperCase());
 
 function fmt(n){return Number(n||0).toLocaleString('en-US')}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c];});}
+function authToken(){try{return localStorage.getItem('session_token')||'';}catch(e){return '';}}
+function safeImg(s){return (s&&String(s).startsWith('data:image/'))?String(s):'';}
 function parseNum(s){return parseInt(String(s).replace(/,/g,''))||0}
 
 (function(){const c=document.getElementById('particles');for(let i=0;i<32;i++){const p=document.createElement('div');p.className='particle';p.style.left=Math.random()*100+'%';p.style.bottom='-20px';p.style.width=p.style.height=(2+Math.random()*5)+'px';p.style.background=['#ffaa00','#ff4500','#00bfff','#ff0000'][i%4];p.style.boxShadow='0 0 14px currentColor';p.style.animationDuration=(10+Math.random()*18)+'s';p.style.animationDelay=(Math.random()*12)+'s';c.appendChild(p);}})();
@@ -574,7 +577,7 @@ async function loadSettings(){
     if(SETTINGS.closed_until){
       msg += '\n\n⏱ بازگشایی تقریبی: '+SETTINGS.closed_until;
     }
-    document.getElementById('closedMessageText').innerHTML=msg.replace(/\n/g,'<br>');
+    document.getElementById('closedMessageText').innerHTML=esc(msg).replace(/\n/g,'<br>');
     document.getElementById('closedChannelBtn').href=SETTINGS.closed_channel||'https://rubika.ir/PhoenixCheat';
     go('pageClosed');return;
   }
@@ -629,7 +632,7 @@ function updateUserUI(){
   document.getElementById('profileName').textContent=currentUser.name||currentUser.code;
   document.getElementById('profileSiteId').textContent='@'+(currentUser.code||'');
   document.getElementById('profileBalance').textContent=fmt(currentUser.balance||0)+' تومان';
-  const avHtml=currentUser.avatar?`<img src="${currentUser.avatar}">`:'👤';
+  const avHtml=safeImg(currentUser.avatar)?`<img src="${esc(safeImg(currentUser.avatar))}">`:'👤';
   document.getElementById('profileAvatarBox').innerHTML=avHtml;
   document.getElementById('editAvatarPreview').innerHTML=avHtml;
   document.getElementById('editNameShow').value=currentUser.name||'';
@@ -785,9 +788,9 @@ async function doLogin(){
   }
 }
 
-function logout(){currentUser=null;localStorage.removeItem('user_code');document.getElementById('headerLoginBtn').textContent='ورود / ثبت‌نام';document.getElementById('userBalanceBox').classList.add('hidden');go('page1');}
+function logout(){currentUser=null;localStorage.removeItem('user_code');localStorage.removeItem('session_token');document.getElementById('headerLoginBtn').textContent='ورود / ثبت‌نام';document.getElementById('userBalanceBox').classList.add('hidden');go('page1');}
 function goProfile(){if(!currentUser){go('pageLogin');return;}go('pageProfile');}
-function startBuy(){if(!currentUser){go('pageLogin');return;}go('pageMethod');}
+function startBuy(){window.__modCheckout=false;if(!currentUser){go('pageLogin');return;}go('pageMethod');}
 function openProfileReferral(){
   if(!SETTINGS.referral_enabled){document.getElementById('referralActive').classList.add('hidden');document.getElementById('referralDisabled').classList.remove('hidden');}
   else{document.getElementById('referralActive').classList.remove('hidden');document.getElementById('referralDisabled').classList.add('hidden');if(currentUser)document.getElementById('refLink').textContent=location.origin+'/?ref='+currentUser.code;}
@@ -803,20 +806,20 @@ async function openMyOrdersList(){
   const container = document.getElementById('userOrdersContainer');
   container.innerHTML='<div class="skeleton" style="height:70px;margin:8px 0"></div><div class="skeleton" style="height:70px;margin:8px 0"></div><p style="text-align:center;color:#888;font-size:13px;padding:20px">⏳ در حال دریافت لیست سفارش‌ها...</p>';
   try{
-    const res = await fetch('/api/my_orders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({user_code: currentUser.code})});
+    const res = await fetch('/api/my_orders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({user_code: currentUser.code, session_token: authToken()})});
     const data = await res.json();
     if(data.success && data.orders.length > 0){
       container.innerHTML = data.orders.map(o=>`
         <div style="background:rgba(0,0,0,0.4);border:1px solid rgba(255,255,255,0.12);border-radius:12px;padding:14px;margin-bottom:10px">
           <div style="display:flex;justify-content:space-between;margin-bottom:6px">
-            <span style="font-weight:900;color:var(--fire-orange);font-size:14px">${o.code}</span>
-            <span style="font-size:12px;font-weight:700;color:${o.raw_status==='accepted'?'var(--green)':'var(--gold)'}">${o.status}</span>
+            <span style="font-weight:900;color:var(--fire-orange);font-size:14px">${esc(o.code)}</span>
+            <span style="font-size:12px;font-weight:700;color:${o.raw_status==='accepted'?'var(--green)':'var(--gold)'}">${esc(o.status)}</span>
           </div>
           <div style="font-size:12.5px;color:#ccc;display:flex;justify-content:space-between;margin-top:4px">
-            <span>💎 ${o.cp} CP</span>
-            <span>💰 ${o.price} تومان</span>
+            <span>💎 ${esc(o.cp)}${String(o.cp).indexOf('مود')===0?'':' CP'}</span>
+            <span>💰 ${esc(o.price)} تومان</span>
           </div>
-          <div style="font-size:11px;color:#888;margin-top:6px">📅 ${o.date}</div>
+          <div style="font-size:11px;color:#888;margin-top:6px">📅 ${esc(o.date)}</div>
         </div>
       `).join('');
     } else {
@@ -894,7 +897,7 @@ function calculateTotal(){
 }
 function toggleAntiBan(){order.antiban=!order.antiban;document.getElementById('optAntiBan').classList.toggle('active',order.antiban);calculateTotal();}
 function toggleSpeed(s){order.speed=s;document.getElementById('optNormal').classList.toggle('active',s==='normal');document.getElementById('optFast').classList.toggle('active',s==='fast');calculateTotal();}
-async function checkCoupon(){const code=document.getElementById('couponInput').value.trim().toUpperCase();if(!code)return;try{const res=await fetch('/api/check_coupon',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code})});const data=await res.json();if(data.success){order.discount=data.amount;order.discountType=data.type;document.getElementById('couponStatus').innerHTML='<span style="color:var(--green)">✓ اعمال شد</span>';calculateTotal();}else document.getElementById('couponStatus').innerHTML='<span style="color:var(--red)">نامعتبر</span>';}catch(e){}}
+async function checkCoupon(){const code=document.getElementById('couponInput').value.trim().toUpperCase();if(!code)return;try{const res=await fetch('/api/check_coupon',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code})});const data=await res.json();if(data.success){order.discount=data.amount;order.discountType=data.type;order.couponCode=code;document.getElementById('couponStatus').innerHTML='<span style="color:var(--green)">✓ اعمال شد</span>';calculateTotal();}else document.getElementById('couponStatus').innerHTML='<span style="color:var(--red)">نامعتبر</span>';}catch(e){}}
 
 function openOrderSummary(){
   calculateTotal();
@@ -911,6 +914,7 @@ function openOrderSummary(){
   go('pageOrderSummary');
 }
 function goToPayment(){
+  window.__modCheckout=false;
   document.getElementById('payAmountText').textContent=fmt(order.totalPrice);
   document.getElementById('sentAmount').value=fmt(order.totalPrice);
   paymentReady=false;
@@ -946,9 +950,9 @@ async function submitPayment(){
   fd.append('senderCard',document.getElementById('senderCard').value.trim());
   fd.append('sentAmount',parseNum(document.getElementById('sentAmount').value));
   fd.append('sentTime',document.getElementById('sentTime').value.trim());
-  fd.append('user_code',currentUser?currentUser.code:'');
+  fd.append('user_code',currentUser?currentUser.code:'');fd.append('session_token',authToken());fd.append('coupon',window.__modCheckout?'':(order.couponCode||''));
   fd.append('product_type', window.__modCheckout ? 'mod' : 'cp');
-  if(window.__modCheckout){ fd.append('mod_plan', modOrder.plan); fd.append('mod_rubika', document.getElementById('modRubika')?.value||''); fd.append('mod_desc', document.getElementById('modDesc')?.value||''); fd.append('antiban', modOrder.antiban); fd.append('finalPrice', modOrder.total); fd.append('balance_used', modOrder.balanceUsed); }
+  if(window.__modCheckout){ fd.append('mod_plan', modOrder.plan); fd.append('mod_rubika', document.getElementById('modRubika')?.value||''); fd.append('mod_desc', document.getElementById('modDesc')?.value||''); fd.set('antiban', modOrder.antiban); fd.set('finalPrice', modOrder.total); fd.set('balance_used', modOrder.balanceUsed); fd.set('cp', 0); }
   const f=document.getElementById('receiptImage').files[0];if(f)fd.append('receipt',f);
   try{
     const ctrl=new AbortController();
@@ -969,6 +973,8 @@ async function submitPayment(){
       }
     }else{
       alert(data.message||'خطا در ثبت');
+      if(data.price_changed){try{await loadSettings();}catch(e){}}
+      if(data.auth){try{localStorage.removeItem('session_token');}catch(e){}}
       fields.forEach(id=>{const el=document.getElementById(id);if(el)el.disabled=false;});
       btn.disabled=false;btn.textContent='تایید و ادامه';
     }
@@ -1022,6 +1028,8 @@ async function finalSubmit(){
   try{
     const res=await fetch('/api/final_order',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
       order_code,
+      user_code: currentUser?currentUser.code:'',
+      session_token: authToken(),
       uid: document.getElementById('accUid').value.trim(),
       rubika: (document.getElementById('accRubika')?.value||'').trim(),
       desc: (document.getElementById('accDesc')?.value||'').trim()
@@ -1094,10 +1102,10 @@ async function loadReviews(){
   const box=document.getElementById('reviewsList');
   if(!list.length){box.innerHTML='<p style="text-align:center;color:#666;font-size:13px;padding:20px">هنوز نظری ثبت نشده</p>';return;}
   box.innerHTML=list.slice(0,15).map(r=>{
-    const av = r.avatar ? `<img src="${r.avatar}" alt="">` : '👤';
-    const replies=(r.replies||[]).filter(x=>x.status==='approved'||x.is_admin).map(rep=>`<div class="reply-item ${rep.is_admin?'admin':''}"><div class="rname">${rep.is_admin?'🛠️ پشتیبانی فونیکس':(rep.name||'کاربر')}</div><div>${rep.text||''}</div></div>`).join('');
+    const av = safeImg(r.avatar) ? `<img src="${esc(safeImg(r.avatar))}" alt="">` : '👤';
+    const replies=(r.replies||[]).filter(x=>x.status==='approved'||x.is_admin).map(rep=>`<div class="reply-item ${rep.is_admin?'admin':''}"><div class="rname">${rep.is_admin?'🛠️ پشتیبانی فونیکس':esc(rep.name||'کاربر')}</div><div>${esc(rep.text||'')}</div></div>`).join('');
     const safeName=(r.name||'کاربر').replace(/'/g,'').replace(/"/g,'');
-    return `<div class="review-card"><div class="review-header"><div class="review-avatar">${av}</div><div><div class="review-name">${r.verified?'<span class="verified-badge">✅ تأییدشده</span>':''}${r.pinned?'📌 ':''}${r.name||'کاربر'}</div><div class="review-id">@${r.user_code||'---'} · ${relativeDate(r.date)}</div></div></div><div class="review-stars">${'★'.repeat(r.stars||5)}${'☆'.repeat(5-(r.stars||5))}</div><div class="review-text">${r.text||''}</div>${replies?`<div class="review-replies">${replies}</div>`:''}<button class="review-reply-btn" onclick="openReply('${r.id}','${safeName}')">💬 پاسخ</button></div>`;
+    return `<div class="review-card"><div class="review-header"><div class="review-avatar">${av}</div><div><div class="review-name">${r.verified?'<span class="verified-badge">✅ تأییدشده</span>':''}${r.pinned?'📌 ':''}${esc(r.name||'کاربر')}</div><div class="review-id">@${esc(r.user_code||'---')} · ${esc(relativeDate(r.date))}</div></div></div><div class="review-stars">${'★'.repeat(Math.min(5,Math.max(1,Number(r.stars)||5)))}${'☆'.repeat(5-Math.min(5,Math.max(1,Number(r.stars)||5)))}</div><div class="review-text">${esc(r.text||'')}</div>${replies?`<div class="review-replies">${replies}</div>`:''}<button class="review-reply-btn" data-rid="${esc(r.id)}" data-rname="${esc(r.name||'کاربر')}" onclick="openReply(this.dataset.rid,this.dataset.rname)">💬 پاسخ</button></div>`;
   }).join('');
   }catch(e){}
 }
@@ -1112,7 +1120,7 @@ async function submitReview(){
   if(selectedStars<1)return alert('امتیاز را انتخاب کنید');
   const avatar = (currentUser && currentUser.avatar) ? currentUser.avatar : (localStorage.getItem('avatar_'+(currentUser?.code||''))||'');
   try{
-    const res=await fetch('/api/submit_review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,text,stars:selectedStars,user_code:currentUser?.code||'',rubika,avatar:avatar&&avatar.length<200000?avatar:''})});
+    const res=await fetch('/api/submit_review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,text,stars:selectedStars,user_code:currentUser?.code||'',session_token:authToken(),rubika,avatar:''})});
     const data=await res.json();
     if(data.success){alert('نظر ارسال شد و پس از تایید نمایش داده می‌شود');go('page1');}
     else alert(data.message||'خطا');
@@ -1120,7 +1128,7 @@ async function submitReview(){
 }
 function openReply(id,name){replyToId=id;document.getElementById('replyTarget').textContent='پاسخ به نظر: '+name;if(currentUser)document.getElementById('replyName').value=currentUser.name||'';go('pageReplyReview');}
 async function submitReply(){const name=document.getElementById('replyName').value.trim(),text=document.getElementById('replyText').value.trim();if(!name||!text||!replyToId)return alert('نام و متن را پر کنید');
-try{const res=await fetch('/api/submit_reply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({review_id:replyToId,name,text,user_code:currentUser?.code||''})});const data=await res.json();if(data.success){alert('پاسخ ارسال شد و پس از تایید نمایش داده می‌شود');go('page1');}else alert(data.message||'خطا');}catch(e){alert('خطای شبکه');}}
+try{const res=await fetch('/api/submit_reply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({review_id:replyToId,name,text,user_code:currentUser?.code||'',session_token:authToken()})});const data=await res.json();if(data.success){alert('پاسخ ارسال شد و پس از تایید نمایش داده می‌شود');go('page1');}else alert(data.message||'خطا');}catch(e){alert('خطای شبکه');}}
 
 function onAvatarSelect(e){const f=e.target.files[0];if(!f)return;if(!f.type.startsWith('image/'))return alert('فقط عکس');if(f.size>2*1024*1024)return alert('حداکثر ۲ مگابایت');
 const reader=new FileReader();reader.onload=ev=>{document.getElementById('editAvatarPreview').innerHTML=`<img src="${ev.target.result}">`;document.getElementById('editAvatarPreview').dataset.src=ev.target.result;};reader.readAsDataURL(f);}
@@ -1131,7 +1139,7 @@ function openAbout(){showModal('درباره ما','<p>فونیکس چیت با 
 function openTrust(){showModal('اعتماد','<p>✓ بیش از ۵۰۰ مشتری راضی</p><p>✓ کانال اعتماد فعال</p><a href="https://rubika.ir/PhoenixCheatTrust" target="_blank" style="display:block;margin-top:16px;background:linear-gradient(90deg,#00c853,#009624);color:#000;text-align:center;padding:13px;border-radius:12px;font-weight:800;text-decoration:none">کانال اعتماد</a>');}
 function openFAQ(){const extra=(window.PUBLIC_EXTRA&&PUBLIC_EXTRA.faq_items)||[];
   let dyn='';
-  if(extra.length){ dyn=extra.map((x,i)=>`<p style="margin-top:10px"><b>${i+1}. ${x.q||''}</b><br>${x.a||''}</p>`).join(''); }
+  if(extra.length){ dyn=extra.map((x,i)=>`<p style="margin-top:10px"><b>${i+1}. ${esc(x.q||'')}</b><br>${esc(x.a||'')}</p>`).join(''); }
   showModal('سوالات متداول', dyn + `
 <p><b>رضایت مشتریان؟</b><br>کانال اعتماد: rubika.ir/PhoenixCheatTrust</p>
 <p style="margin-top:10px"><b>کانال اصلی؟</b><br>rubika.ir/PhoenixCheat</p>
@@ -1309,7 +1317,7 @@ function renderModFeatures(){
       let imgHtml = '';
       if(img){
         const src = (typeof img==='object') ? ('/api/mod_photo/'+it.k) : img;
-        imgHtml = '<img src="'+src+'" alt="'+it.n+'" loading="lazy" onerror="this.style.display=\\\'none\\\'">';
+        imgHtml = '<img src="'+src+'" alt="'+it.n+'" loading="lazy" onerror="this.style.display=\'none\'">';
       }
       return '<div class="feature-block"><h4>'+it.n+'</h4><p>'+it.d+'</p>'+imgHtml+'</div>';
     }).join('');
